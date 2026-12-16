@@ -64,6 +64,12 @@ import ast, sys
 ids = ast.literal_eval(sys.argv[1].replace("@as ", ""))
 ids += [i for i in ("dictado-es", "dictado-en", "dictado-mic") if i not in ids]
 print(ids)' "$list")"
+  # Cinnamon only re-reads custom shortcuts when the list changes: drop ours and re-add
+  # them, so updated commands take effect without logging out.
+  gsettings set $S custom-list "$(/usr/bin/python3 -c '
+import ast, sys
+print([i for i in ast.literal_eval(sys.argv[1].replace("@as ", "")) if not i.startswith("dictado-")])' "$new")"
+  sleep 0.5
   gsettings set $S custom-list "$new"
   ok "Pause = Spanish · Scroll Lock = English · Shift+Pause = microphone"
 else

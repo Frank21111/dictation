@@ -2,7 +2,12 @@
 
 **Local** voice dictation for Linux. Press a key, speak, and each sentence types itself into the focused window: terminal, editor, browser, anything. In the spirit of Wispr Flow, but your audio never leaves your machine.
 
-![the Pill](docs/pill.png)
+| Phase | Pill |
+|---|---|
+| Listening for speech | ![Listening](docs/pill-listening.png) |
+| You are speaking | ![Hearing you](docs/pill-speaking.png) |
+| Whisper is transcribing | ![Transcribing](docs/pill-transcribing.png) |
+| Microphone switched (`Shift+Pause`) | ![Microphone](docs/pill-mic_switched.png) |
 
 - **Whisper `large-v3-turbo`** on the GPU (faster-whisper): about 0.4–0.8 s per sentence.
 - **Continuous mode**: each pause closes a sentence, which is then typed. The session ends when you switch windows or after 2 minutes of silence.
@@ -10,24 +15,41 @@
 - **Floating Pill**: shows listening / hearing you / transcribing, plus the microphone and the language. It never takes focus.
 - **Instant microphone switching** with `Shift+Pause`.
 
+## How it works
+
+1. A shortcut runs `dictado es` (or `en`). If no server is running, it starts one, which loads Whisper onto the GPU.
+2. The server opens the microphone and measures the room noise for half a second.
+3. A voice activity detector (Silero) and the measured noise floor split what you say into sentences: each pause of about 0.7 s closes one.
+4. Whisper transcribes each sentence, and `xdotool` types it into the window that had focus when you pressed the key.
+5. The session ends when you press the key again, switch windows, or stay silent for 2 minutes. The server keeps the model loaded for 15 minutes, so the next keypress is instant.
+
+Everything runs locally. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the details.
+
 ## Requirements
 
 - Linux on **X11**. Wayland is not supported yet.
 - PulseAudio or PipeWire (`parec`, `pactl`), `xdotool`, GTK 3 with PyGObject, and [`uv`](https://docs.astral.sh/uv/).
 - Recommended: an NVIDIA GPU with about 3 GB of free VRAM. Without one it runs on the CPU with a smaller model.
 
-On Debian, Ubuntu or Mint:
-
-```bash
-sudo apt install xdotool pulseaudio-utils python3-gi gir1.2-gtk-3.0
-```
-
 ## Install
 
 ```bash
-git clone <repo> dictado && cd dictado
+# 1. System packages (Debian/Ubuntu/Mint) and uv
+sudo apt install xdotool pulseaudio-utils python3-gi gir1.2-gtk-3.0
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+# 2. Get the code and install
+git clone https://github.com/Frank21111/dictado.git
+cd dictado
 ./install.sh                 # or: ./install.sh --no-shortcuts
+
+# 3. Try it: start listening in English, speak, then stop
+dictado en
+dictado status
+dictado stop
 ```
+
+The first run downloads the Whisper model (about 1.6 GB). Make sure `~/.local/bin` is on your `PATH`.
 
 The installer:
 - creates `.venv`, including the CUDA libraries if it finds an NVIDIA GPU;

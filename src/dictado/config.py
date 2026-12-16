@@ -1,51 +1,136 @@
-"""Configuración: valores por defecto, sobrescritos por ~/.config/dictado/config.toml."""
-import copy, tomllib
+"""Typed configuration loaded from ~/.config/dictado/config.toml.
 
-from .paths import CONFIG_FILE
+Every setting is a dataclass field with a default and a `help` text. Unknown keys are
+an error (with a suggestion), so a typo never silently falls back to a default.
+`config.example.toml` is generated from these definitions: `make config-example`.
 
-DEFAULTS = {
-    "modelo": {
-        "nombre": "large-v3-turbo",     # cualquier modelo de faster-whisper
-        "dispositivo": "cuda",          # cuda | cpu
-        "precision": "float16",
-        "fallback_cpu": "small",        # si falla CUDA; "" para no usar fallback
-        "beam_size": 5,
-    },
-    "audio": {
-        "mic_preferido": "",            # texto a buscar en el nombre; "" = el del sistema
-        "fin_pausa_ms": 700,            # silencio que cierra una frase
-        "min_voz_ms": 250,
-        "max_frase_s": 20,
-        "umbral_voz": 0.6,              # Silero: probabilidad para empezar a contar voz
-        "umbral_fin": 0.35,             # Silero: probabilidad para seguir contando voz
-        "factor_ruido": 2.5,            # energía mínima = ruido calibrado x factor
-    },
-    "sesion": {
-        "silencio_max_s": 120,          # deja de escuchar tras este silencio
-        "inactivo_max_s": 900,          # el servidor sale (y libera la VRAM) tras esto sin uso
-        "cortar_al_cambiar_foco": True,
-    },
-    "prompts": {                        # contexto para Whisper: términos que debe respetar
+Standard library only: the CLI loads it.
+"""
+
+from __future__ import annotations
+
+import difflib
+import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+
+from .protocol import CONFIG_FILE
+
+
+def _opt(default, help: str):
+    return field(default=default, metadata={"help": help})
+
+
+@dataclass
+class ModelConfig:
+    name: str = _opt("large-v3-turbo", "any faster-whisper model: small, medium, large-v3, ...")
+    device: str = _opt("cuda", "cuda | cpu")
+    compute_type: str = _opt("float16", "float16 on GPU, int8 on CPU")
+    cpu_fallback: str = _opt("small", 'model to run on CPU if the GPU fails; "" disables it')
+    beam_size: int = _opt(5, "higher is slightly more accurate and slower")
+
+
+@dataclass
+class AudioConfig:
+    preferred_mic: str = _opt("", 'text to match in the mic name, e.g. "camera"; "" = system default')
+    end_pause_ms: int = _opt(700, "silence that closes an utterance; raise it if you get cut off")
+    min_speech_ms: int = _opt(250, "shorter utterances are dropped as noise")
+    max_utterance_s: int = _opt(20, "force-close utterances longer than this")
+    speech_threshold: float = _opt(0.6, "VAD probability that starts speech")
+    release_threshold: float = _opt(0.35, "VAD probability that keeps speech going")
+    noise_factor: float = _opt(2.5, "min energy = room noise x this; raise it if noise gets typed")
+
+
+@dataclass
+class SessionConfig:
+    max_silence_s: int = _opt(120, "end the session after this much silence")
+    idle_shutdown_s: int = _opt(900, "the server exits (freeing VRAM) after this long unused")
+    stop_on_focus_change: bool = _opt(True, "end the session when the focused window changes")
+
+
+def _default_prompts() -> dict[str, str]:
+    return {
         "es": "Hacé un commit en la branch, abrí el PR y hacé el deploy.",
         "en": "Commit to the branch, open the PR and deploy.",
-    },
-}
+    }
 
 
-def _fusionar(base, extra):
-    for k, v in extra.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
-            _fusionar(base[k], v)
+@dataclass
+class Config:
+    model: ModelConfig = field(default_factory=ModelConfig)
+    audio: AudioConfig = field(default_factory=AudioConfig)
+    session: SessionConfig = field(default_factory=SessionConfig)
+    # Per-language context for Whisper: vocabulary it should keep (jargon, names).
+    prompts: dict[str, str] = field(default_factory=_default_prompts)
+
+
+SECTIONS = ("model", "audio", "session")
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def _suggest(key: str, options) -> str:
+    hint = difflib.get_close_matches(key, list(options), n=1)
+    return f"; did you mean '{hint[0]}'?" if hint else ""
+
+
+def _apply(section, values: dict, where: str) -> None:
+    known = {f.name for f in fields(section)}
+    for key, value in values.items():
+        if key not in known:
+            raise ConfigError(f"unknown key '{where}.{key}'{_suggest(key, known)}")
+        expected = type(getattr(section, key))
+        if expected is float and isinstance(value, int) and not isinstance(value, bool):
+            value = float(value)
+        if not isinstance(value, expected) or (expected is int and isinstance(value, bool)):
+            raise ConfigError(f"'{where}.{key}' must be {expected.__name__}, got {type(value).__name__}")
+        setattr(section, key, value)
+
+
+def parse(data: dict) -> Config:
+    cfg = Config()
+    for key, value in data.items():
+        if key == "prompts":
+            if not all(isinstance(v, str) for v in value.values()):
+                raise ConfigError("'prompts' values must be strings")
+            cfg.prompts.update(value)
+        elif key in SECTIONS:
+            _apply(getattr(cfg, key), value, key)
         else:
-            base[k] = v
-    return base
-
-
-def cargar(ruta=CONFIG_FILE):
-    cfg = copy.deepcopy(DEFAULTS)
-    try:
-        with open(ruta, "rb") as f:
-            _fusionar(cfg, tomllib.load(f))
-    except FileNotFoundError:
-        pass
+            raise ConfigError(f"unknown section '[{key}]'{_suggest(key, (*SECTIONS, 'prompts'))}")
     return cfg
+
+
+def load(path: Path = CONFIG_FILE) -> Config:
+    try:
+        with open(path, "rb") as f:
+            return parse(tomllib.load(f))
+    except FileNotFoundError:
+        return Config()
+
+
+def _toml(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return str(value)
+
+
+def render_example() -> str:
+    """The contents of config.example.toml, generated from the defaults above."""
+    cfg = Config()
+    out = [
+        "# dictado configuration. install.sh copies it to ~/.config/dictado/config.toml.",
+        "# Every key is optional; missing keys use the defaults shown here.",
+        "# GENERATED by `make config-example` from src/dictado/config.py. Do not edit by hand.",
+    ]
+    for section in SECTIONS:
+        out += ["", f"[{section}]"]
+        obj = getattr(cfg, section)
+        out += [f"{f.name} = {_toml(getattr(obj, f.name))}  # {f.metadata['help']}" for f in fields(obj)]
+    out += ["", "# Per-language context for Whisper: vocabulary it should keep (jargon, names).", "[prompts]"]
+    out += [f"{lang} = {_toml(text)}" for lang, text in cfg.prompts.items()]
+    return "\n".join(out) + "\n"

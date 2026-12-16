@@ -1,109 +1,96 @@
 # dictado
 
-Dictado por voz **local** para Linux. Apretás una tecla, hablás, y cada frase se escribe sola en la ventana que tiene el foco: terminal, editor, navegador o cualquier otra. Funciona al estilo de Wispr Flow, pero el audio nunca sale de tu máquina.
+**Local** voice dictation for Linux. Press a key, speak, and each sentence types itself into the focused window: terminal, editor, browser, anything. In the spirit of Wispr Flow, but your audio never leaves your machine.
 
-![píldora de estado](docs/pildora.png)
+![the Pill](docs/pill.png)
 
-- **Whisper `large-v3-turbo`** en GPU (faster-whisper). Cada frase se transcribe en unos 0,4 a 0,8 s.
-- **Modo continuo.** Una frase se cierra cuando hacés una pausa, y entonces se escribe. La sesión termina sola si cambiás de ventana o pasan 2 minutos en silencio.
-- **Bilingüe.** Hay una tecla por idioma: español con `Pause` e inglés con `Scroll Lock`. Funciona bien aunque mezcles términos técnicos en inglés.
-- **Píldora flotante.** Muestra el estado (escuchando, te escucho, transcribiendo), el micrófono y el idioma. No toma el foco.
-- **Cambio de micrófono al instante** con `Shift+Pause`.
+- **Whisper `large-v3-turbo`** on the GPU (faster-whisper): about 0.4–0.8 s per sentence.
+- **Continuous mode**: each pause closes a sentence, which is then typed. The session ends when you switch windows or after 2 minutes of silence.
+- **One key per language**: Spanish with `Pause`, English with `Scroll Lock`. Mixing in technical English terms works fine.
+- **Floating Pill**: shows listening / hearing you / transcribing, plus the microphone and the language. It never takes focus.
+- **Instant microphone switching** with `Shift+Pause`.
 
-## Requisitos
+## Requirements
 
-- Linux con **X11**. Wayland todavía no está soportado.
-- PulseAudio o PipeWire (`parec`, `pactl`), `xdotool`, GTK 3 con PyGObject y [`uv`](https://docs.astral.sh/uv/).
-- Recomendado: GPU NVIDIA con unos 3 GB de VRAM libres. Sin GPU funciona en CPU con un modelo más chico.
+- Linux on **X11**. Wayland is not supported yet.
+- PulseAudio or PipeWire (`parec`, `pactl`), `xdotool`, GTK 3 with PyGObject, and [`uv`](https://docs.astral.sh/uv/).
+- Recommended: an NVIDIA GPU with about 3 GB of free VRAM. Without one it runs on the CPU with a smaller model.
 
-En Debian, Ubuntu o Mint:
+On Debian, Ubuntu or Mint:
 
 ```bash
 sudo apt install xdotool pulseaudio-utils python3-gi gir1.2-gtk-3.0
 ```
 
-## Instalación
+## Install
 
 ```bash
 git clone <repo> dictado && cd dictado
-./install.sh
-./install.sh --sin-atajos   # no toca los atajos de teclado
+./install.sh                 # or: ./install.sh --no-shortcuts
 ```
 
-El instalador hace lo siguiente:
-- crea `.venv` con las dependencias, incluidas las librerías CUDA si hay GPU NVIDIA;
-- copia la configuración a `~/.config/dictado/config.toml`;
-- enlaza el comando en `~/.local/bin/dictado`;
-- en **Cinnamon**, registra los atajos.
+The installer:
+- creates `.venv`, including the CUDA libraries if it finds an NVIDIA GPU;
+- copies the config to `~/.config/dictado/config.toml`;
+- links `~/.local/bin/dictado`;
+- registers the shortcuts on **Cinnamon**.
 
-En otros escritorios, asigná estos comandos a mano en la configuración de atajos:
+On other desktops, bind these commands yourself:
 
-| Tecla sugerida | Comando |
+| Suggested key | Command |
 |---|---|
 | `Pause` | `dictado es` |
 | `Scroll Lock` | `dictado en` |
 | `Shift+Pause` | `dictado mic` |
 
-Para desinstalar, usá `./uninstall.sh`. Con `--todo` también borra la configuración y el registro.
+To uninstall, run `./uninstall.sh`. Add `--all` to also remove the config and the log.
 
-## Uso
+## Usage
 
-1. Apretá `Pause` y hablá normalmente. Cada vez que hacés una pausa de unos 0,7 s, la frase se escribe.
-2. Para cortar, volvé a apretar la tecla o cambiá de ventana.
-
-```text
-dictado es | en     empieza a escuchar (o corta si ya escucha)
-dictado mic         rota el micrófono
-dictado stop        deja de escuchar
-dictado salir       apaga el servidor y libera la GPU
-dictado status      estado del servidor, la sesión y el micrófono
-dictado mics        lista los micrófonos (* = en uso)
-dictado log         sigue el registro (frases y tiempos)
-```
-
-El servidor queda cargado entre usos, así que desde la segunda vez empieza a escuchar en menos de un segundo. Se apaga solo después de 15 minutos sin uso y libera la VRAM.
-
-## Configuración
-
-Está en `~/.config/dictado/config.toml`; los valores por defecto están en [`config.example.toml`](config.example.toml). Los ajustes más útiles:
-
-| Opción | Para qué |
-|---|---|
-| `audio.mic_preferido` | Texto que busca en el nombre del micrófono para elegirlo por defecto, por ejemplo `"camera"`. |
-| `audio.fin_pausa_ms` | Subilo si te corta las frases cuando pensás. |
-| `audio.factor_ruido` | Subilo si escribe cosas que no dijiste por ruido de fondo. |
-| `modelo.nombre` | `small` o `medium` si tenés poca VRAM. |
-| `prompts.es` / `prompts.en` | Vocabulario que Whisper debe respetar, como nombres propios o jerga. |
-
-Los cambios se aplican al reiniciar el servidor con `dictado salir`.
-
-## Cómo funciona
+Press `Pause` and speak normally. Each sentence is typed after a pause of about 0.7 s. To stop, press the key again or switch windows.
 
 ```text
-tecla ─► bin/dictado ──(orden + SIGUSR1)──► server.py ─► parec (micrófono)
-                                              │
-                         Silero VAD (streaming) + umbral de ruido calibrado
-                                              │  frase completa
-                                   Whisper (faster-whisper, GPU)
-                                              │
-                         xdotool type ─► ventana que tenía el foco
-         indicador.py (GTK) ◄── archivo de estado ──┘
+dictado <lang>       start listening (es, en, ...); stop if already listening
+dictado mic          rotate the microphone
+dictado stop         stop listening
+dictado quit         shut the server down and free the GPU
+dictado status       server, phase and microphone
+dictado mics         list microphones (* = in use)
+dictado log          follow the log (sentences, timings)
 ```
 
-| Archivo | Qué hace |
+The server stays loaded between uses, so from the second time on it starts listening in under a second. After 15 minutes unused it shuts down and frees the VRAM.
+
+## Configuration
+
+The config lives in `~/.config/dictado/config.toml`. [`config.example.toml`](config.example.toml) documents every key and its default. A misspelled key is an error that suggests the right one; it is never silently ignored. Run `dictado quit` to apply changes.
+
+Most useful settings:
+
+| Key | What it's for |
 |---|---|
-| `bin/dictado` | Lanzador y CLI: arranca el servidor o le manda órdenes. |
-| `src/dictado/server.py` | Sesión de escucha, corte de frases, transcripción y escritura. |
-| `src/dictado/vad.py` | Silero VAD en streaming, que conserva el estado entre bloques. |
-| `src/dictado/mics.py` | Listado y rotación de micrófonos; liviano, para que el cambio sea instantáneo. |
-| `src/dictado/indicador.py` | Píldora flotante. Usa el Python del sistema, que trae GTK. |
+| `audio.preferred_mic` | Default mic, matched by name (e.g. `"camera"`). |
+| `audio.end_pause_ms` | Raise it if you get cut off while thinking. |
+| `audio.noise_factor` | Raise it if background noise gets typed. |
+| `model.name` | Use `small` or `medium` with little VRAM. |
+| `prompts.<lang>` | Vocabulary Whisper should keep: names, jargon. |
 
-## Limitaciones
+## Development
 
-- Solo X11. Para Wayland harían falta `ydotool` o `wtype`, otra forma de detectar el foco y un overlay distinto.
-- Escribe por frases, no palabra por palabra. Mostrar texto parcial obligaría a borrar y reescribir, y en una terminal eso es riesgoso.
-- `xdotool type` escribe carácter por carácter, así que en apps que autocompletan, como algunos IDEs, puede interferir.
+```bash
+make dev      # install + pytest/ruff
+make check    # lint + tests: no GPU or mic needed, about 1 s
+make smoke    # end-to-end with real hardware
+```
 
-## Licencia
+Start with [AGENTS.md](AGENTS.md), which covers the module map, where to change what, and the invariants. Then read [docs/GLOSSARY.md](docs/GLOSSARY.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Limitations
+
+- **X11 only.** Wayland support would need a new `typist.py` (`ydotool` or `wtype`), a different way to detect focus, and a different overlay.
+- **Types sentence by sentence, not word by word.** Live partial text would mean deleting and retyping, which is risky in a terminal.
+- **`xdotool type` sends characters one at a time**, so apps with aggressive autocomplete can interfere.
+
+## License
 
 MIT.

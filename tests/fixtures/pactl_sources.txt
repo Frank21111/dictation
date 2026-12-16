@@ -1,0 +1,20 @@
+Source #48
+	State: SUSPENDED
+	Name: alsa_output.pci-0000_0b_00.4.analog-stereo.monitor
+	Description: Monitor of Starship/Matisse HD Audio Controller Analog Stereo
+	Driver: PipeWire
+Source #49
+	State: SUSPENDED
+	Name: alsa_input.pci-0000_09_00.3.analog-stereo
+	Description: Family 17h (Models 00h-0fh) HD Audio Controller Analog Stereo
+	Driver: PipeWire
+Source #50
+	State: RUNNING
+	Name: alsa_input.usb-Sonix_Technology_Co.__Ltd._REDRAGON_Live_Camera_Audio_SN0001-02.analog-stereo
+	Description: REDRAGON Live Camera Audio Analog Stereo
+	Driver: PipeWire
+Source #51
+	State: SUSPENDED
+	Name: alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback
+	Description: USB Audio Device Mono
+	Driver: PipeWire

@@ -1,226 +1,152 @@
-"""Servidor de dictado continuo.
+"""Server: the long-lived process that keeps Whisper loaded and runs Sessions.
 
-Mantiene Whisper cargado y escucha solo cuando se lo piden. Las órdenes llegan escritas en
-paths.CMD seguidas de SIGUSR1 (ver bin/dictado):  start <idioma> | stop | mic | salir.
+Listens on protocol.SOCKET_PATH. A listener thread answers every Request at once with
+the current Status and queues all but STATUS into `inbox`; the main thread consumes the
+queue, so Commands never race. Exits after `idle_shutdown_s` unused, freeing the GPU.
 
-Durante una sesión: corta frases por pausas (Silero VAD con estado + umbral de energía
-calibrado al ruido del ambiente), transcribe cada frase y la escribe con xdotool en la ventana que tenía el foco al empezar. La sesión
-termina si cambia el foco, tras un silencio largo o con otra pulsación.
+Started by the CLI: `python -m dictado.server <lang>` (opens a Session once loaded).
 """
-import os, signal, subprocess, sys, time
 
-import numpy as np
-from faster_whisper import WhisperModel
+from __future__ import annotations
 
-from . import config, paths
-from .mics import mic_actual
-from .vad import CHUNK, SileroStream
+import logging
+import queue
+import socket
+import sys
+import threading
+import time
 
-RATE = 16000
-CHUNK_MS = CHUNK * 1000 // RATE
-PREROLL_MS = 300
-ALUCINACIONES = {  # frases que Whisper inventa sobre ruido o silencio
-    "gracias.", "¡gracias!", "gracias por ver el video.", "¡suscríbete!",
-    "subtítulos realizados por la comunidad de amara.org",
-    "thank you.", "thanks for watching!", "you", ".",
-}
+from . import config, protocol
+from .mics import current_mic
+from .protocol import Command, Phase, Reply, Request, Status
+from .session import EndReason, run_session
+from .transcriber import Transcriber
+from .vad import SileroVad
 
-
-def log(msg):
-    with open(paths.LOG, "a") as f:
-        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+log = logging.getLogger("dictado")
 
 
-def ventana_activa():
-    r = subprocess.run(["xdotool", "getactivewindow"], capture_output=True, text=True)
-    return r.stdout.strip()
-
-
-class Servidor:
-    def __init__(self, cfg):
+class Server:
+    def __init__(self, cfg: config.Config) -> None:
         self.cfg = cfg
-        self.orden = None
-        self.mic_label = mic_actual(cfg["audio"]["mic_preferido"])[1]
-        self.model = None
-        self.vad = None
+        self.inbox: queue.Queue[Request] = queue.Queue()
+        self.transcriber = Transcriber(cfg.model, cfg.prompts)
+        self.vad: SileroVad | None = None
+        self.status: Status | None = None  # None = idle
 
-    # ── órdenes ────────────────────────────────────────────────────────────────
-    def _senal(self, num, _):
-        if num in (signal.SIGTERM, signal.SIGINT):
-            self.orden = "salir"
-            return
-        try:
-            with open(paths.CMD) as f:
-                self.orden = f.read().strip() or None
-            os.remove(paths.CMD)
-        except FileNotFoundError:
-            pass
+    def set_status(self, status: Status | None) -> None:
+        self.status = status
+        protocol.write_status(status)
 
-    def estado(self, st=None, lang=""):
-        paths.escribir_estado(st, lang, self.mic_label)
+    # ── Socket ──────────────────────────────────────────────────────────────────
+    def _bind(self) -> socket.socket:
+        if protocol.send(Request(Command.STATUS), timeout=0.5) is not None:
+            sys.exit("another dictado server is already running")
+        protocol.SOCKET_PATH.unlink(missing_ok=True)  # stale socket left by a crash
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.bind(str(protocol.SOCKET_PATH))
+        sock.listen(8)
+        return sock
 
-    # ── modelo ─────────────────────────────────────────────────────────────────
-    def cargar(self, lang):
-        m = self.cfg["modelo"]
-        self.estado("cargando", lang)
-        t = time.time()
-        try:
-            self.model = WhisperModel(m["nombre"], device=m["dispositivo"], compute_type=m["precision"])
-        except Exception as e:
-            if not m["fallback_cpu"]:
-                raise
-            log(f"no se pudo cargar {m['nombre']} en {m['dispositivo']} ({e}); uso {m['fallback_cpu']} en CPU")
-            self.model = WhisperModel(m["fallback_cpu"], device="cpu", compute_type="int8")
-        self.vad = SileroStream()
-        log(f"modelo cargado en {time.time() - t:.1f}s")
-
-    def transcribir(self, audio, lang):
-        t = time.time()
-        segs, _ = self.model.transcribe(
-            audio, language=lang, beam_size=self.cfg["modelo"]["beam_size"], vad_filter=False,
-            initial_prompt=self.cfg["prompts"].get(lang), condition_on_previous_text=False,
-            no_speech_threshold=0.6, log_prob_threshold=-1.0)
-        segs = [s for s in segs if s.no_speech_prob < 0.6 and s.avg_logprob > -1.0]
-        texto = " ".join(s.text.strip() for s in segs).strip()
-        log(f"{len(audio) / RATE:.1f}s audio -> {time.time() - t:.2f}s: {texto!r}")
-        if texto.lower() in ALUCINACIONES:
-            return ""
-        return texto
-
-    # ── sesión ─────────────────────────────────────────────────────────────────
-    def sesion(self, lang):
-        a, s = self.cfg["audio"], self.cfg["sesion"]
-        objetivo = ventana_activa()
-        mic, self.mic_label = mic_actual(a["mic_preferido"])
-        rec = subprocess.Popen(["parec", "--device", mic, "--rate", str(RATE), "--channels", "1",
-                                "--format", "s16le", "--latency-msec", "30"], stdout=subprocess.PIPE)
-
-        def leer():
-            return np.frombuffer(rec.stdout.read(CHUNK * 2), np.int16).astype(np.float32) / 32768.0
-
-        # calibración: 0,5 s de ambiente para el umbral de energía (y para asentar el VAD)
-        self.vad.reset()
-        calib = np.concatenate([leer() for _ in range(16)])
-        for i in range(0, len(calib) - CHUNK + 1, CHUNK):
-            self.vad(calib[i:i + CHUNK])
-        ruido = float(np.sqrt((calib ** 2).mean())) if len(calib) else 0.0
-        umbral = max(ruido * a["factor_ruido"], 0.004)
-        log(f"sesión {lang} [{self.mic_label}]: ruido rms={ruido:.4f}, umbral={umbral:.4f}")
-        self.estado("escuchando", lang)
-
-        preroll, frase = [], []
-        voz_ms = sil_ms = 0
-        hablando, primera = False, True
-        ultima_voz, ultimo_foco = time.monotonic(), 0.0
-
-        def cerrar():
-            """Transcribe y escribe la frase acumulada. False = hay que terminar la sesión."""
-            nonlocal frase, voz_ms, sil_ms, hablando, primera
-            audio = np.concatenate(frase) if frase else None
-            voz = voz_ms
-            frase, voz_ms, sil_ms, hablando = [], 0, 0, False
-            if audio is None or voz < a["min_voz_ms"]:
-                self.estado("escuchando", lang)
-                return True
-            self.estado("transcribiendo", lang)
-            texto = self.transcribir(audio, lang)
-            if texto:
-                if s["cortar_al_cambiar_foco"] and ventana_activa() != objetivo:
-                    log("el foco cambió antes de escribir; se descarta la frase")
-                    return False
-                subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "1", "--",
-                                ("" if primera else " ") + texto])
-                primera = False
-            self.estado("escuchando", lang)
-            return True
-
-        try:
-            while self.orden is None:
-                x = leer()
-                if len(x) < CHUNK:
-                    log(f"el micrófono dejó de entregar audio (parec rc={rec.poll()}); fin de sesión")
-                    break
-                ahora = time.monotonic()
-                if s["cortar_al_cambiar_foco"] and ahora - ultimo_foco > 0.25:
-                    ultimo_foco = ahora
-                    if ventana_activa() != objetivo:
-                        log("el foco cambió; fin de sesión")
-                        break
-                p = self.vad(x)
-                fuerte = float(np.sqrt((x ** 2).mean())) > umbral
-                if fuerte and p > (a["umbral_fin"] if hablando else a["umbral_voz"]):
-                    if not hablando:
-                        hablando, frase = True, list(preroll)
-                        self.estado("hablando", lang)
-                    frase.append(x)
-                    voz_ms += CHUNK_MS
-                    sil_ms = 0
-                    ultima_voz = ahora
-                elif hablando:
-                    frase.append(x)
-                    sil_ms += CHUNK_MS
-                    if sil_ms >= a["fin_pausa_ms"] and not cerrar():
-                        break
-                else:
-                    preroll = (preroll + [x])[-(PREROLL_MS // CHUNK_MS):]
-                    if ahora - ultima_voz > s["silencio_max_s"]:
-                        log("silencio prolongado; fin de sesión")
-                        break
-                if hablando and len(frase) * CHUNK >= a["max_frase_s"] * RATE and not cerrar():
-                    break
-            if self.orden in ("stop", "mic") and hablando:
-                cerrar()  # lo último dicho antes de la orden
-        finally:
-            rec.terminate()
-            rec.wait()
-        if self.orden == "mic":  # bin/dictado ya rotó: seguir con el micrófono nuevo
-            self.mic_label = mic_actual(a["mic_preferido"])[1]
-            self.estado("microfono", lang)
-            self.orden = f"start {lang}"
-        else:
-            if self.orden == "stop":
-                self.orden = None
-            self.estado()
-
-    # ── bucle principal ────────────────────────────────────────────────────────
-    def run(self, lang):
-        for sig in (signal.SIGUSR1, signal.SIGTERM, signal.SIGINT):
-            signal.signal(sig, self._senal)
-        self.cargar(lang)
-        if self.orden in (None, "mic"):  # un cambio de micrófono durante la carga no cancela
-            self.orden = f"start {lang}"
-        inactivo_desde = time.monotonic()
+    def _listen(self, sock: socket.socket) -> None:
         while True:
-            orden, self.orden = self.orden, None
-            if orden and orden.startswith("start "):
-                self.sesion(orden.split(" ", 1)[1])
-                inactivo_desde = time.monotonic()
-            elif orden == "salir":
-                break
-            elif orden == "mic":
-                pass  # sin sesión: bin/dictado ya rotó y mostró el aviso
-            elif orden == "stop":
-                self.estado()  # p. ej. cortado mientras cargaba: no dejar el estado colgado
-            elif time.monotonic() - inactivo_desde > self.cfg["sesion"]["inactivo_max_s"]:
-                log("inactivo; el servidor sale y libera la memoria")
-                break
-            else:
-                time.sleep(0.1)
-        self.estado()
-        log("servidor terminado")
+            conn, _ = sock.accept()
+            with conn:
+                request = Request.decode(conn.makefile("rb").readline())
+                if request is None:
+                    conn.sendall(Reply(ok=False, error="unknown command").encode())
+                    continue
+                s = self.status  # reply with the Status *before* the command is handled
+                if request.command is not Command.STATUS:
+                    self.inbox.put(request)
+                reply = Reply(ok=True, phase=s.phase.value, lang=s.lang, mic=s.mic) if s else Reply(ok=True)
+                conn.sendall(reply.encode())
 
-
-def main():
-    paths.asegurar_dirs()
-    lang = sys.argv[1] if len(sys.argv) > 1 else "es"
-    try:
-        Servidor(config.cargar()).run(lang)
-    finally:
-        paths.escribir_estado(None)
+    # ── Lifecycle ───────────────────────────────────────────────────────────────
+    def run(self, first_lang: str) -> None:
+        sock = self._bind()
+        threading.Thread(target=self._listen, args=(sock,), daemon=True).start()
         try:
-            os.remove(paths.PID)
-        except FileNotFoundError:
-            pass
+            mic = current_mic(self.cfg.audio.preferred_mic)
+            self.set_status(Status(Phase.LOADING, first_lang, mic.label))
+            self.transcriber.load()
+            self.vad = SileroVad()
+            self._loop(first_lang)
+        finally:
+            self.set_status(None)
+            sock.close()
+            protocol.SOCKET_PATH.unlink(missing_ok=True)
+            log.info("server stopped")
+
+    def _loop(self, first_lang: str) -> None:
+        # Keypresses during loading: STOP cancels the first Session, QUIT exits.
+        pending = self._drain()
+        if Command.QUIT in pending:
+            return
+        lang = None if Command.STOP in pending else first_lang
+        idle_since = time.monotonic()
+        while True:
+            if lang:
+                reason = self._session(lang)
+                if reason is EndReason.QUIT:
+                    return
+                if reason is not EndReason.MIC_CHANGED:  # MIC_CHANGED: reopen, same lang
+                    lang = None
+                    self.set_status(None)
+                idle_since = time.monotonic()
+                continue
+            self.set_status(None)
+            try:
+                request = self.inbox.get(timeout=1.0)
+            except queue.Empty:
+                if time.monotonic() - idle_since > self.cfg.session.idle_shutdown_s:
+                    log.info("idle for %ss; shutting down to free memory", self.cfg.session.idle_shutdown_s)
+                    return
+                continue
+            if request.command is Command.START:
+                lang = request.arg or "en"
+            elif request.command is Command.QUIT:
+                return
+            # STOP or MIC while idle: nothing to do (the CLI already rotated the Mic).
+
+    def _drain(self) -> set[Command]:
+        seen = set()
+        while True:
+            try:
+                seen.add(self.inbox.get_nowait().command)
+            except queue.Empty:
+                return seen
+
+    def _session(self, lang: str) -> EndReason:
+        mic = current_mic(self.cfg.audio.preferred_mic)
+        reopening = self.status is not None and self.status.phase is Phase.MIC_SWITCHED
+        # While calibrating (~0.5 s): keep showing the mic notice, or "loading".
+        self.set_status(Status(Phase.MIC_SWITCHED if reopening else Phase.LOADING, lang, mic.label))
+
+        def set_phase(phase: Phase) -> None:
+            self.set_status(Status(phase, lang, mic.label))
+
+        reason = run_session(lang, mic, self.cfg, self.transcriber, self.vad, self.inbox, set_phase)
+        log.info("session ended: %s", reason.value)
+        if reason is EndReason.MIC_CHANGED:
+            new_mic = current_mic(self.cfg.audio.preferred_mic)
+            self.set_status(Status(Phase.MIC_SWITCHED, lang, new_mic.label))
+        return reason
+
+
+def main() -> None:
+    protocol.ensure_dirs()
+    logging.basicConfig(
+        filename=protocol.LOG_FILE, level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    for noisy in ("httpx", "httpx2", "huggingface_hub", "faster_whisper"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    lang = sys.argv[1] if len(sys.argv) > 1 else "en"
+    try:
+        Server(config.load()).run(lang)
+    except Exception:
+        log.exception("server crashed")
+        raise
 
 
 if __name__ == "__main__":

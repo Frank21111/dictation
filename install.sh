@@ -2,12 +2,11 @@
 # Instala dictado desde este repo: entorno Python, configuración, comando y atajos.
 #   ./install.sh               instalación interactiva
 #   ./install.sh --sin-atajos  no toca los atajos de teclado
-#   ./install.sh --corrector   activa el corrector y descarga su modelo sin preguntar
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/dictado"
-ATAJOS=1; CORRECTOR=""
-for a in "$@"; do case "$a" in --sin-atajos) ATAJOS=0;; --corrector) CORRECTOR=si;; esac; done
+ATAJOS=1
+for a in "$@"; do case "$a" in --sin-atajos) ATAJOS=0;; esac; done
 
 ok()   { printf '  \e[32m✓\e[0m %s\n' "$1"; }
 warn() { printf '  \e[33m!\e[0m %s\n' "$1"; }
@@ -44,18 +43,6 @@ echo "== Comando"
 mkdir -p "$HOME/.local/bin"
 ln -sf "$ROOT/bin/dictado" "$HOME/.local/bin/dictado"
 ok "~/.local/bin/dictado"
-
-echo "== Corrector (opcional)"
-if [[ -z "$CORRECTOR" && -t 0 ]]; then
-  read -rp "  ¿Activar el corrector con un LLM local (Ollama, ~5 GB)? [s/N] " r; [[ "$r" =~ ^[sSyY] ]] && CORRECTOR=si
-fi
-if [[ "$CORRECTOR" == si ]]; then
-  command -v ollama >/dev/null || die "Falta Ollama: https://ollama.com/download"
-  modelo="$(sed -n 's/^modelo = "\(.*\)"/\1/p' "$CFG_DIR/config.toml" | tail -1)"; modelo="${modelo:-qwen2.5:7b}"
-  ollama pull "$modelo"
-  sed -i '/^\[corrector\]/,/^\[/ s/^activo = false/activo = true/' "$CFG_DIR/config.toml"
-  ok "corrector activo con $modelo"
-else ok "corrector desactivado (se activa en config.toml, sección [corrector])"; fi
 
 echo "== Atajos"
 if ((ATAJOS)) && [[ "${XDG_CURRENT_DESKTOP:-}" == *Cinnamon* ]]; then

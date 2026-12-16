@@ -4,8 +4,7 @@ Mantiene Whisper cargado y escucha solo cuando se lo piden. Las órdenes llegan 
 paths.CMD seguidas de SIGUSR1 (ver bin/dictado):  start <idioma> | stop | mic | salir.
 
 Durante una sesión: corta frases por pausas (Silero VAD con estado + umbral de energía
-calibrado al ruido del ambiente), transcribe cada frase, la pasa opcionalmente por el
-corrector y la escribe con xdotool en la ventana que tenía el foco al empezar. La sesión
+calibrado al ruido del ambiente), transcribe cada frase y la escribe con xdotool en la ventana que tenía el foco al empezar. La sesión
 termina si cambia el foco, tras un silencio largo o con otra pulsación.
 """
 import os, signal, subprocess, sys, time
@@ -14,7 +13,6 @@ import numpy as np
 from faster_whisper import WhisperModel
 
 from . import config, paths
-from .corrector import Corrector
 from .mics import mic_actual
 from .vad import CHUNK, SileroStream
 
@@ -45,7 +43,6 @@ class Servidor:
         self.mic_label = mic_actual(cfg["audio"]["mic_preferido"])[1]
         self.model = None
         self.vad = None
-        self.corrector = Corrector(cfg["corrector"], log) if cfg["corrector"]["activo"] else None
 
     # ── órdenes ────────────────────────────────────────────────────────────────
     def _senal(self, num, _):
@@ -76,8 +73,6 @@ class Servidor:
             self.model = WhisperModel(m["fallback_cpu"], device="cpu", compute_type="int8")
         self.vad = SileroStream()
         log(f"modelo cargado en {time.time() - t:.1f}s")
-        if self.corrector:
-            self.corrector.precalentar()
 
     def transcribir(self, audio, lang):
         t = time.time()
@@ -90,8 +85,6 @@ class Servidor:
         log(f"{len(audio) / RATE:.1f}s audio -> {time.time() - t:.2f}s: {texto!r}")
         if texto.lower() in ALUCINACIONES:
             return ""
-        if self.corrector and texto:
-            texto = self.corrector.corregir(texto, lang)
         return texto
 
     # ── sesión ─────────────────────────────────────────────────────────────────

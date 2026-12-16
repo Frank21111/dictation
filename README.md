@@ -9,13 +9,12 @@ Dictado por voz **local** para Linux. Apretás una tecla, hablás, y cada frase 
 - **Bilingüe.** Hay una tecla por idioma: español con `Pause` e inglés con `Scroll Lock`. Funciona bien aunque mezcles términos técnicos en inglés.
 - **Píldora flotante.** Muestra el estado (escuchando, te escucho, transcribiendo), el micrófono y el idioma. No toma el foco.
 - **Cambio de micrófono al instante** con `Shift+Pause`.
-- **Corrector opcional.** Un LLM local chico, vía Ollama, arregla palabras mal reconocidas (por ejemplo `comit` → `commit` o `pool request` → `pull request`) sin reescribir la frase.
 
 ## Requisitos
 
 - Linux con **X11**. Wayland todavía no está soportado.
 - PulseAudio o PipeWire (`parec`, `pactl`), `xdotool`, GTK 3 con PyGObject y [`uv`](https://docs.astral.sh/uv/).
-- Recomendado: GPU NVIDIA con unos 3 GB de VRAM libres; con el corrector, unos 8 GB. Sin GPU funciona en CPU con un modelo más chico.
+- Recomendado: GPU NVIDIA con unos 3 GB de VRAM libres. Sin GPU funciona en CPU con un modelo más chico.
 
 En Debian, Ubuntu o Mint:
 
@@ -27,8 +26,7 @@ sudo apt install xdotool pulseaudio-utils python3-gi gir1.2-gtk-3.0
 
 ```bash
 git clone <repo> dictado && cd dictado
-./install.sh                # pregunta si activar el corrector
-./install.sh --corrector    # lo activa y descarga el modelo sin preguntar
+./install.sh
 ./install.sh --sin-atajos   # no toca los atajos de teclado
 ```
 
@@ -60,7 +58,7 @@ dictado stop        deja de escuchar
 dictado salir       apaga el servidor y libera la GPU
 dictado status      estado del servidor, la sesión y el micrófono
 dictado mics        lista los micrófonos (* = en uso)
-dictado log         sigue el registro (frases, tiempos, correcciones)
+dictado log         sigue el registro (frases y tiempos)
 ```
 
 El servidor queda cargado entre usos, así que desde la segunda vez empieza a escuchar en menos de un segundo. Se apaga solo después de 15 minutos sin uso y libera la VRAM.
@@ -76,28 +74,8 @@ Está en `~/.config/dictado/config.toml`; los valores por defecto están en [`co
 | `audio.factor_ruido` | Subilo si escribe cosas que no dijiste por ruido de fondo. |
 | `modelo.nombre` | `small` o `medium` si tenés poca VRAM. |
 | `prompts.es` / `prompts.en` | Vocabulario que Whisper debe respetar, como nombres propios o jerga. |
-| `corrector.activo` | Activa el corrector con LLM. |
 
 Los cambios se aplican al reiniciar el servidor con `dictado salir`.
-
-## Corrector
-
-Después de que Whisper transcribe una frase, un modelo local la revisa. Por defecto usa `qwen2.5:7b` vía Ollama. Es conservador por diseño:
-
-- solo acepta **reemplazos de pocas palabras por otras que se pronuncian parecido**; descarta cualquier traducción, reescritura o palabra agregada;
-- si tarda más de `timeout_ms` (800 ms), escribe el texto original;
-- la frase se trata como dato: si dictás algo como "ignorá las instrucciones", no la ejecuta.
-
-Para evaluar un modelo con tus propios casos:
-
-```bash
-PYTHONPATH=src .venv/bin/python tools/eval_corrector.py qwen2.5:3b qwen2.5:7b
-```
-
-| Modelo | Correctos | Daños | Latencia mediana |
-|---|---|---|---|
-| `qwen2.5:7b` | 11/12 | 0 | ~210 ms |
-| `qwen2.5:3b` | 9/12 | 2 | ~120 ms |
 
 ## Cómo funciona
 
@@ -108,8 +86,6 @@ tecla ─► bin/dictado ──(orden + SIGUSR1)──► server.py ─► parec
                                               │  frase completa
                                    Whisper (faster-whisper, GPU)
                                               │
-                                  corrector opcional (Ollama)
-                                              │
                          xdotool type ─► ventana que tenía el foco
          indicador.py (GTK) ◄── archivo de estado ──┘
 ```
@@ -119,7 +95,6 @@ tecla ─► bin/dictado ──(orden + SIGUSR1)──► server.py ─► parec
 | `bin/dictado` | Lanzador y CLI: arranca el servidor o le manda órdenes. |
 | `src/dictado/server.py` | Sesión de escucha, corte de frases, transcripción y escritura. |
 | `src/dictado/vad.py` | Silero VAD en streaming, que conserva el estado entre bloques. |
-| `src/dictado/corrector.py` | Corrector con LLM y sus protecciones. |
 | `src/dictado/mics.py` | Listado y rotación de micrófonos; liviano, para que el cambio sea instantáneo. |
 | `src/dictado/indicador.py` | Píldora flotante. Usa el Python del sistema, que trae GTK. |
 

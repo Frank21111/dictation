@@ -29,13 +29,6 @@ DEFAULTS = {
         "es": "Hacé un commit en la branch, abrí el PR y hacé el deploy.",
         "en": "Commit to the branch, open the PR and deploy.",
     },
-    "corrector": {
-        "activo": False,
-        "url": "http://127.0.0.1:11434",
-        "modelo": "qwen2.5:7b",         # 3b: más liviano pero comete más errores
-        "timeout_ms": 800,
-        "similitud_min": 0.75,          # por debajo, se descarta la corrección
-    },
 }
 
 

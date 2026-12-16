@@ -26,9 +26,3 @@ cortar_al_cambiar_foco = true
 es = "Hacé un commit en la branch, abrí el PR y hacé el deploy."
 en = "Commit to the branch, open the PR and deploy."
 
-[corrector]                 # LLM local chico que corrige palabras mal reconocidas (vía Ollama)
-activo = false
-url = "http://127.0.0.1:11434"
-modelo = "qwen2.5:7b"        # ~4,7 GB de VRAM; qwen2.5:3b es más liviano pero menos preciso
-timeout_ms = 800            # si tarda más, se escribe el original
-similitud_min = 0.75        # si la corrección se aleja más que esto, se descarta

@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# dictado — dictado por voz local (Whisper) que escribe en la ventana activa.
+#
+#   dictado <idioma>   empieza a escuchar en ese idioma (es, en, …); si ya escucha, se detiene
+#   dictado mic        rota el micrófono (al instante; si está escuchando, sigue con el nuevo)
+#   dictado stop       deja de escuchar
+#   dictado salir      apaga el servidor y libera la memoria de la GPU
+#   dictado status     estado del servidor, sesión y micrófono
+#   dictado mics       lista los micrófonos (* = el que se usa)
+#   dictado log        sigue el registro
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+VENV="$ROOT/.venv"
+export PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
+
+RUN="${XDG_RUNTIME_DIR:-/tmp/dictado-$(id -u)}/dictado"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dictado"
+STATE="$RUN/state"; PID="$RUN/server.pid"; CMD="$RUN/cmd"; LOG="$STATE_DIR/dictado.log"
+mkdir -p -m 700 "$RUN"; mkdir -p "$STATE_DIR"
+
+# mic_preferido de la configuración, para que mics.py elija igual que el servidor
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}/dictado/config.toml"
+if [[ -f "$CFG" ]]; then
+  export DICTADO_MIC_PREFERIDO="$(sed -n 's/^[[:space:]]*mic_preferido[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' "$CFG" | head -1)"
+fi
+
+vivo()      { [[ -f "$PID" ]] && kill -0 "$(cat "$PID")" 2>/dev/null; }
+en_sesion() { [[ -f "$STATE" ]] && ! grep -q '^microfono||' "$STATE"; }
+ordenar()   { echo "$1" > "$CMD"; kill -USR1 "$(cat "$PID")"; }
+
+indicador() {
+  for _ in $(seq 20); do [[ -f "$STATE" ]] && break; sleep 0.05; done
+  pgrep -f "dictado.indicador" >/dev/null && return
+  (cd "$ROOT/src" && setsid /usr/bin/python3 -m dictado.indicador >>"$LOG" 2>&1 &)
+}
+
+iniciar_servidor() {
+  local libs=""
+  for d in "$VENV"/lib/python3*/site-packages/nvidia/*/lib; do
+    [[ -d "$d" ]] && libs="$libs:$d"
+  done
+  LD_LIBRARY_PATH="${libs#:}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    setsid "$VENV/bin/python" -m dictado.server "$1" >>"$LOG" 2>&1 &
+  echo $! > "$PID"
+}
+
+case "${1:-}" in
+  mic)
+    label="$(/usr/bin/python3 -m dictado.mics rotar)"
+    if vivo && en_sesion; then
+      ordenar mic
+    else  # aviso de 2 s en la píldora; cada pulsación lo renueva
+      marca="microfono||$label|$(date +%s%N)"
+      echo -n "$marca" > "$STATE"
+      indicador
+      ( sleep 2; [[ "$(cat "$STATE" 2>/dev/null)" == "$marca" ]] && rm -f "$STATE" ) &
+    fi ;;
+  stop)   vivo && ordenar stop || true ;;
+  salir)  vivo && ordenar salir || true ;;
+  status)
+    if vivo; then echo "servidor: activo (pid $(cat "$PID"))"; else echo "servidor: detenido"; fi
+    if [[ -f "$STATE" ]]; then IFS='|' read -r st lang mic _ < "$STATE" || true; echo "estado: $st ${lang:+($lang)}"; else echo "estado: inactivo"; fi
+    echo "micrófono: $(/usr/bin/python3 -m dictado.mics actual)" ;;
+  mics)   /usr/bin/python3 -m dictado.mics lista ;;
+  log)    tail -n 30 -f "$LOG" ;;
+  ""|-h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)
+    lang="$1"
+    if vivo; then
+      if en_sesion; then ordenar stop; exit 0; fi
+      ordenar "start $lang"
+    else
+      iniciar_servidor "$lang"
+    fi
+    indicador ;;
+esac

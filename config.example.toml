@@ -1,0 +1,34 @@
+# Configuración de dictado. Copiala a ~/.config/dictado/config.toml (install.sh lo hace).
+# Todo es opcional: lo que no esté acá usa el valor por defecto.
+
+[modelo]
+nombre = "large-v3-turbo"   # tiny, base, small, medium, large-v3, large-v3-turbo, distil-large-v3…
+dispositivo = "cuda"        # cuda | cpu
+precision = "float16"       # float16 (GPU), int8 (CPU)
+fallback_cpu = "small"      # modelo en CPU si falla la GPU; "" para desactivar
+beam_size = 5
+
+[audio]
+mic_preferido = ""          # texto a buscar en el nombre del micrófono, p. ej. "camera"
+fin_pausa_ms = 700          # silencio que cierra una frase (subilo si te corta al pensar)
+min_voz_ms = 250
+max_frase_s = 20
+umbral_voz = 0.6
+umbral_fin = 0.35
+factor_ruido = 2.5          # subilo si escribe cosas que no dijiste por ruido de fondo
+
+[sesion]
+silencio_max_s = 120        # deja de escuchar tras este silencio
+inactivo_max_s = 900        # el servidor sale y libera la VRAM tras este tiempo sin uso
+cortar_al_cambiar_foco = true
+
+[prompts]                   # contexto para Whisper: vocabulario que debe respetar
+es = "Hacé un commit en la branch, abrí el PR y hacé el deploy."
+en = "Commit to the branch, open the PR and deploy."
+
+[corrector]                 # LLM local chico que corrige palabras mal reconocidas (vía Ollama)
+activo = false
+url = "http://127.0.0.1:11434"
+modelo = "qwen2.5:7b"        # ~4,7 GB de VRAM; qwen2.5:3b es más liviano pero menos preciso
+timeout_ms = 800            # si tarda más, se escribe el original
+similitud_min = 0.75        # si la corrección se aleja más que esto, se descarta

@@ -39,8 +39,8 @@ sudo apt install xdotool pulseaudio-utils python3-gi gir1.2-gtk-3.0
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
 # 2. Get the code and install
-git clone https://github.com/Frank21111/dictado.git
-cd dictado
+git clone https://github.com/Frank21111/dictation.git
+cd dictation
 ./install.sh                 # or: ./install.sh --no-shortcuts
 
 # 3. Try it: start listening in English, speak, then stop
